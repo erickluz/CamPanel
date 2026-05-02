@@ -7,11 +7,13 @@ import { checkGo2RtcHealth, configureGo2RtcStreams } from '../services/go2rtc';
 import type { Camera, CameraFormValues } from '../types/camera';
 
 export function Dashboard() {
-  const [cameras, setCameras] = useState<Camera[]>(() => loadCameras());
+  const [cameras, setCameras] = useState<Camera[]>([]);
+  const [hasLoadedCameras, setHasLoadedCameras] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isGatewayOnline, setIsGatewayOnline] = useState(false);
   const [isCheckingGateway, setIsCheckingGateway] = useState(true);
   const [isSyncingGateway, setIsSyncingGateway] = useState(false);
+  const [isBooting, setIsBooting] = useState(true);
   const cameraCount = cameras.length;
   const streamSignature = useMemo(
     () => cameras.map((camera) => `${camera.streamName}:${camera.rtspUrl}`).join('|'),
@@ -19,12 +21,16 @@ export function Dashboard() {
   );
 
   useEffect(() => {
-    saveCameras(cameras);
-  }, [cameras]);
+    void bootDashboard();
+  }, []);
 
   useEffect(() => {
+    if (!hasLoadedCameras) {
+      return;
+    }
+
     void syncGatewayStreams(cameras);
-  }, [streamSignature]);
+  }, [hasLoadedCameras, streamSignature]);
 
   const subtitle = useMemo(() => {
     if (cameraCount === 1) {
@@ -36,7 +42,7 @@ export function Dashboard() {
 
   async function handleAddCamera(values: CameraFormValues) {
     const camera = createCamera(values);
-    setCameras((current) => [...current, camera]);
+    await updateCameras([...cameras, camera]);
   }
 
   async function syncGatewayStreams(nextCameras: Camera[]) {
@@ -44,12 +50,7 @@ export function Dashboard() {
     setIsCheckingGateway(true);
 
     try {
-      await configureGo2RtcStreams(
-        nextCameras.map((camera) => ({
-          streamName: camera.streamName,
-          rtspUrl: camera.rtspUrl
-        }))
-      );
+      await configureGo2RtcStreams(nextCameras);
       await refreshGatewayStatus();
     } finally {
       setIsSyncingGateway(false);
@@ -69,37 +70,52 @@ export function Dashboard() {
   }
 
   function handleRemoveCamera(cameraId: string) {
-    setCameras((current) => current.filter((camera) => camera.id !== cameraId));
+    void updateCameras(cameras.filter((camera) => camera.id !== cameraId));
   }
 
   function handleRenameCamera(cameraId: string, name: string) {
-    setCameras((current) =>
-      current.map((camera) => (camera.id === cameraId ? { ...camera, name } : camera))
+    void updateCameras(
+      cameras.map((camera) => (camera.id === cameraId ? { ...camera, name } : camera))
     );
+  }
+
+  async function updateCameras(nextCameras: Camera[]) {
+    await saveCameras(nextCameras);
+    await configureGo2RtcStreams(nextCameras);
+    setCameras(nextCameras);
   }
 
   return (
     <main className="dashboard">
-      <header className="dashboard-header">
-        <div>
-          <span className="eyebrow">Monitoramento</span>
-          <h1>Painel</h1>
-          <p>{subtitle}</p>
-        </div>
-      </header>
+      <div className={isBooting ? 'dashboard-content is-blurred' : 'dashboard-content'}>
+        <header className="dashboard-header">
+          <div>
+            <span className="eyebrow">Monitoramento</span>
+            <h1>Painel</h1>
+            <p>{subtitle}</p>
+          </div>
+        </header>
 
-      <section className="camera-grid" aria-label="Cameras cadastradas">
-        {cameras.map((camera) => (
-          <CameraCard
-            key={camera.id}
-            camera={camera}
-            isGatewayOnline={isGatewayOnline}
-            onRename={handleRenameCamera}
-            onRemove={handleRemoveCamera}
-          />
-        ))}
-        <AddCameraCard onClick={() => setIsModalOpen(true)} />
-      </section>
+        <section className="camera-grid" aria-label="Cameras cadastradas">
+          {cameras.map((camera) => (
+            <CameraCard
+              key={camera.id}
+              camera={camera}
+              isGatewayOnline={isGatewayOnline}
+              onRename={handleRenameCamera}
+              onRemove={handleRemoveCamera}
+            />
+          ))}
+          <AddCameraCard onClick={() => setIsModalOpen(true)} />
+        </section>
+      </div>
+
+      {isBooting ? (
+        <div className="loading-overlay" role="status" aria-live="polite">
+          <div className="loading-spinner" />
+          <span>Carregando cameras...</span>
+        </div>
+      ) : null}
 
       <AddCameraModal
         isOpen={isModalOpen}
@@ -108,4 +124,18 @@ export function Dashboard() {
       />
     </main>
   );
+
+  async function bootDashboard() {
+    setIsBooting(true);
+
+    try {
+      const storedCameras = await loadCameras();
+      setCameras(storedCameras);
+      setHasLoadedCameras(true);
+      void syncGatewayStreams(storedCameras);
+    } finally {
+      setIsBooting(false);
+      document.getElementById('boot-screen')?.remove();
+    }
+  }
 }
